@@ -1,66 +1,103 @@
 # Recorder
 
 A PWA for capturing voice notes through the day. Open it, tap once, talk, done — the note is
-saved, transcribed, and searchable later.
+saved on the device immediately, uploaded when there is a network, and transcribed on your own
+server.
 
-## Proposed stack
+Live: **https://recorder.apps.blueocean.monster**
 
-Chosen to match the house stack used by `academy`, `santa` and `standup`, so it deploys the same
-way (Coolify, one Dockerfile, push-to-deploy from `main`).
+## Stack (as built)
 
-| Layer | Choice | Why |
+| Layer | Choice |
+| --- | --- |
+| App | Next.js 15 App Router, React 19, TypeScript — one container, route handlers as the API |
+| PWA | `public/manifest.webmanifest` + hand-written `public/sw.js`, installable, shell cached |
+| Recording | `MediaRecorder` → `audio/webm;codecs=opus` (`audio/mp4` fallback) |
+| Local-first | Every note goes to **IndexedDB before any network call**, then a queue uploads it |
+| Data | Postgres + `pg`, numbered SQL migrations applied at boot (same runner as `academy`) |
+| Auth | One passphrase → HS256 JWT cookie (`jose`), throttled after 8 wrong tries |
+| Transcript | faster-whisper sidecar (`small`, CPU int8) behind `POST /transcribe`, ffmpeg-decoded |
+| Search | Postgres `tsvector` (`simple` config) + `websearch_to_tsquery`, ILIKE fallback |
+| Audio | Docker volume on `/data`, streamed with HTTP Range support so `<audio>` can seek |
+| Deploy | Coolify: `recorder` (3000) + `recorder-whisper` (8000, internal only) |
+
+## How a note travels
+
+```
+mic → MediaRecorder (webm/opus)
+    → IndexedDB queue          (survives airplane mode and a closed tab)
+    → POST /api/notes          (multipart, idempotent on the client uuid)
+    → /data/audio/<id>.webm    (row written, status "uploaded")
+    → whisper sidecar          (status "transcribing" → "ready" + transcript)
+```
+
+The upload is idempotent, so a retry after a half-finished request returns the existing row
+instead of creating a duplicate. Transcription failures only set `status = 'failed'`; the audio
+is never at risk and can be retried from the note screen.
+
+## Endpoints
+
+| Method | Path | Notes |
 | --- | --- | --- |
-| App | **Next.js 15 (App Router) + React 19 + TypeScript** | Same as the other apps; route handlers give us an API without a second service. |
-| Styling | **Plain CSS modules / one global stylesheet** | No Tailwind build step to maintain for a single-screen app. |
-| PWA | **Web App Manifest + hand-written service worker** | Installable on iOS/Android, works offline. No plugin magic. |
-| Recording | **MediaRecorder API → `audio/webm;codecs=opus`** | Native in every modern mobile browser, ~1 MB per 10 min. |
-| Local store | **IndexedDB** (`idb` wrapper) | A note is written to the device *before* any network call — never lose a recording in a tunnel. |
-| Sync | **Queue in IndexedDB → `POST /api/notes`** | Offline first: pending notes upload when connectivity returns (Background Sync where supported). |
-| Server | **Next.js route handlers** | `/api/notes`, `/api/notes/:id`, `/api/notes/:id/audio`. |
-| Database | **Postgres 18 + `pg` (no ORM, SQL migrations)** | Same pattern as `academy`: numbered `migrations/*.sql`, checksummed, run at boot. |
-| Auth | **Single-user passphrase → signed JWT cookie (`jose`)** | It is a personal notebook, not a SaaS. Magic link only if you want it multi-device/account based. |
-| Transcription | **faster-whisper sidecar (`small`, CPU int8) behind `POST /api/transcribe`** | Same engine already proven on the dev box; a 30 s note transcribes in seconds, French + English out of the box. Groq Whisper API as a drop-in alternative if CPU load becomes an issue. |
-| Search | **Postgres full-text (`tsvector`, french + english config)** | Autocomplete over transcripts with zero extra infrastructure. |
-| Audio storage | **Local volume (Docker volume on the Coolify host)** | Small files, single user; S3 only if it grows. |
-| Deploy | **Coolify → `recorder.apps.blueocean.monster`** | Wildcard DNS already covers it. |
+| `GET` | `/api/health` | `{ok, notes, transcribe}` — also runs migrations |
+| `POST` | `/api/login` | `{passphrase}` → session cookie |
+| `POST` | `/api/logout` | clears the cookie |
+| `GET` | `/api/notes?q=&limit=&before=` | search + pagination |
+| `POST` | `/api/notes` | multipart: `id`, `recorded_at`, `duration_ms`, `audio` |
+| `GET` | `/api/notes/:id` / `PATCH` / `DELETE` | read, edit transcript, delete audio+row |
+| `GET` | `/api/notes/:id/audio` | streams webm, honours `Range` |
+| `POST` | `/api/notes/:id/transcribe` | re-run the sidecar |
 
-### Transcription options (pick one)
-1. **Server-side faster-whisper sidecar** — private, no per-minute cost, ~2 min of audio per core-minute. Recommended.
-2. **Groq `whisper-large-v3`** — fastest and most accurate, needs an API key, audio leaves the box.
-3. **Browser Web Speech API** — free and instant but Chrome/Safari send audio to their clouds and it stops when the screen locks.
-
-## Data model (first pass)
+## Data model
 
 ```
 note
   id           uuid pk
-  recorded_at  timestamptz   -- when the user pressed record (client clock, authoritative)
+  recorded_at  timestamptz   -- when the user pressed record
   created_at   timestamptz   -- when the server received it
   duration_ms  int
   mime         text
-  audio_path   text          -- /data/audio/<id>.webm
+  size_bytes   bigint
+  audio_path   text          -- audio/<id>.webm under DATA_DIR
   transcript   text
-  lang         text          -- 'fr' | 'en' | null
+  lang         text
   status       text          -- uploaded | transcribing | ready | failed
   search       tsvector      -- generated from transcript
 ```
 
-Tags, folders and sharing come later; the first version is one flat timeline with search.
+One flat timeline with search. Tags, folders and sharing are not in v1.
 
-## Screens
+## Running it
 
-1. **Timeline** — reverse-chronological cards: time, duration, transcript excerpt, one-tap play.
-2. **Record** — full-screen sheet, big timer, waveform-ish level meter, stop = save + queue upload.
-3. **Note detail** — audio player, editable transcript, copy / share text, delete.
-4. **Search** — one input over transcripts.
+```bash
+npm install
+cp .env.example .env.local   # DATABASE_URL, AUTH_SECRET, RECORDER_PASSPHRASE
+npm run migrate
+npm run dev                  # http://localhost:3000
+```
 
-## Non-goals (v1)
+Transcription is optional. Leave `TRANSCRIBE_URL` empty and everything still works — recordings
+upload, and the transcript is whatever you type. To run the sidecar locally:
 
-Multi-user accounts, sharing, background recording while the phone is locked on iOS
-(Safari stops `MediaRecorder` when the tab is backgrounded — the app records in the foreground only),
-audio editing, and cloud sync across devices beyond what Postgres already gives us.
+```bash
+python3 -m venv .wvenv && ./.wvenv/bin/pip install -r services/whisper/requirements.txt
+WHISPER_MODEL=base PORT=8001 ./.wvenv/bin/python services/whisper/app.py
+```
 
-## Status
+`TRANSCRIBE_LANG=fr` pins the language; leave it empty to let whisper detect it per note.
 
-Repository created; stack pending approval. Next step is a scaffold: app shell, recorder + IndexedDB
-queue, `/api/notes`, one migration, Dockerfile — deployable before transcription is wired in.
+## Deploy notes
+
+- Two Coolify applications from this same repo: `recorder` (Dockerfile at the root, port 3000,
+  volume `/data`) and `recorder-whisper` (`base_directory: /services/whisper`, port 8000, no
+  public domain). `TRANSCRIBE_URL` points at the whisper app by its container UUID.
+- The whisper image bakes the `small` model in at build time, so a restart never waits on a
+  download. It answers `/health` and `/` so the platform healthcheck passes.
+- `AUTH_SECRET` and `RECORDER_PASSPHRASE` are Coolify env vars; rotating `AUTH_SECRET` logs every
+  device out.
+
+## Deliberately out of scope
+
+Multi-user accounts, sharing, background recording while the screen is locked (Android Chrome
+keeps recording only while the tab is in the foreground; iOS is not a target), audio editing, and
+cross-device sync beyond what the server already provides.
