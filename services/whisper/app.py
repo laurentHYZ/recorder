@@ -4,26 +4,40 @@ Whisper sidecar for Recorder.
 One endpoint: POST /transcribe with a multipart file field `audio` (and an
 optional `language` form field). Returns {"text": ..., "language": ...}.
 
-Runs faster-whisper on CPU with int8 quantization: a 30 s note takes a few
-seconds on a normal VPS core, and the model stays warm between requests.
+Audio is decoded by ffmpeg to 16 kHz mono float32 before transcription — that
+sidesteps PyAV version drift inside faster-whisper and accepts whatever the
+browser happens to produce (webm/opus, mp4/aac, ogg).
 """
 
 import os
+import subprocess
 import tempfile
 
+import numpy as np
 from faster_whisper import WhisperModel
 from flask import Flask, jsonify, request
-from werkzeug.utils import secure_filename
 
 MODEL_NAME = os.environ.get("WHISPER_MODEL", "small")
 DEVICE = os.environ.get("WHISPER_DEVICE", "cpu")
 COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "int8")
 BEAM_SIZE = int(os.environ.get("WHISPER_BEAM_SIZE", "1"))
+SAMPLE_RATE = 16_000
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
 
 model = WhisperModel(MODEL_NAME, device=DEVICE, compute_type=COMPUTE_TYPE)
+
+
+def decode(raw_path: str) -> np.ndarray:
+    cmd = [
+        "ffmpeg", "-nostdin", "-v", "error",
+        "-i", raw_path,
+        "-f", "f32le", "-ac", "1", "-ar", str(SAMPLE_RATE), "-acodec", "pcm_f32le",
+        "pipe:1",
+    ]
+    out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    return np.frombuffer(out.stdout, dtype=np.float32)
 
 
 @app.get("/health")
@@ -39,16 +53,24 @@ def transcribe():
 
     language = (request.form.get("language") or "").strip() or None
 
-    with tempfile.NamedTemporaryFile(suffix=os.path.splitext(secure_filename(upload.filename))[1] or ".webm") as tmp:
+    with tempfile.NamedTemporaryFile(suffix=".bin") as tmp:
         upload.save(tmp.name)
-        segments, info = model.transcribe(
-            tmp.name,
-            language=language,
-            vad_filter=True,
-            beam_size=BEAM_SIZE,
-            condition_on_previous_text=False,
-        )
-        text = " ".join(segment.text.strip() for segment in segments).strip()
+        try:
+            audio = decode(tmp.name)
+        except subprocess.CalledProcessError as err:
+            return jsonify(error=f"could not decode audio: {err.stderr.decode()[-300:]}"), 422
+
+    if audio.size < SAMPLE_RATE // 4:  # under 0.25 s — nothing to transcribe
+        return jsonify(text="", language=language), 200
+
+    segments, info = model.transcribe(
+        audio,
+        language=language,
+        vad_filter=True,
+        beam_size=BEAM_SIZE,
+        condition_on_previous_text=False,
+    )
+    text = " ".join(segment.text.strip() for segment in segments).strip()
 
     return jsonify(text=text, language=getattr(info, "language", None))
 
