@@ -14,6 +14,7 @@ export default async function TimelinePage({
   const { q } = await searchParams;
   const notes = await listNotes({ q, limit: 200 });
   const now = new Date();
+  const authRequired = Boolean(process.env.RECORDER_PASSPHRASE);
 
   // Group by calendar day, so a long timeline still reads as a journal.
   const groups: { key: string; label: string; notes: typeof notes }[] = [];
@@ -41,7 +42,7 @@ export default async function TimelinePage({
           <span className="dot" /> Recorder
         </Link>
         <span className="spacer" />
-        <LockButton />
+        {authRequired && <LockButton />}
       </header>
 
       <form action="/" method="get">

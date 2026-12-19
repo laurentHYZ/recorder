@@ -15,7 +15,7 @@ Live: **https://recorder.apps.blueocean.monster**
 | Recording | `MediaRecorder` → `audio/webm;codecs=opus` (`audio/mp4` fallback) |
 | Local-first | Every note goes to **IndexedDB before any network call**, then a queue uploads it |
 | Data | Postgres + `pg`, numbered SQL migrations applied at boot (same runner as `academy`) |
-| Auth | One passphrase → HS256 JWT cookie (`jose`), throttled after 8 wrong tries |
+| Auth | Optional: one passphrase → HS256 JWT cookie (`jose`), throttled after 8 wrong tries. Unset = open app |
 | Transcript | faster-whisper sidecar (`small`, CPU int8) behind `POST /transcribe`, ffmpeg-decoded |
 | Search | Postgres `tsvector` (`simple` config) + `websearch_to_tsquery`, ILIKE fallback |
 | Audio | Docker volume on `/data`, streamed with HTTP Range support so `<audio>` can seek |

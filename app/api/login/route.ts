@@ -3,6 +3,11 @@ import { checkPassphrase, loginAllowed, recordFailure, resetFailures } from '@/l
 import { SESSION_COOKIE, SESSION_DAYS, signSession } from '@/lib/session';
 
 export async function POST(req: NextRequest) {
+  // No passphrase configured: the app is open, signing in is a no-op.
+  if (!process.env.RECORDER_PASSPHRASE) {
+    return NextResponse.json({ ok: true, authDisabled: true });
+  }
+
   if (!loginAllowed()) {
     return NextResponse.json({ error: 'too many attempts, wait a few minutes' }, { status: 429 });
   }
