@@ -2,6 +2,7 @@ node_modules/
 .next/
 out/
 build/
+.wvenv/
 .env
 .env.local
 *.log

@@ -131,8 +131,13 @@ export default function Recorder() {
     chunksRef.current = [];
     teardown();
 
-    if (discardRef.current || blob.size === 0) {
+    if (discardRef.current) {
       setPhase('idle');
+      return;
+    }
+    if (blob.size === 0) {
+      setPhase('idle');
+      setError('Nothing was captured — the microphone returned silence. Try again.');
       return;
     }
 

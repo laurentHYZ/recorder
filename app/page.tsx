@@ -88,7 +88,11 @@ export default async function TimelinePage({
                 )}
               </div>
               <p className={`note-text ${note.transcript ? '' : 'empty'}`}>
-                {note.transcript ? truncate(note.transcript, 220) : 'No transcript yet — open to retry or type it.'}
+                {note.transcript
+                  ? truncate(note.transcript, 220)
+                  : note.status === 'ready'
+                    ? 'No speech detected — open to type it.'
+                    : 'Waiting for the transcript — open to retry.'}
               </p>
             </Link>
           ))}
