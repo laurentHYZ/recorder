@@ -40,6 +40,7 @@ def decode(raw_path: str) -> np.ndarray:
     return np.frombuffer(out.stdout, dtype=np.float32)
 
 
+@app.get("/")
 @app.get("/health")
 def health():
     return jsonify(ok=True, model=MODEL_NAME, device=DEVICE)
