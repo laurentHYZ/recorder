@@ -22,6 +22,9 @@ DEVICE = os.environ.get("WHISPER_DEVICE", "cpu")
 COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "int8")
 BEAM_SIZE = int(os.environ.get("WHISPER_BEAM_SIZE", "1"))
 SAMPLE_RATE = 16_000
+# When set, /transcribe requires this token in X-Whisper-Token. The app is
+# reachable from the internet, so it must not be usable by anyone else.
+TOKEN = os.environ.get("WHISPER_TOKEN", "").strip()
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
@@ -48,6 +51,9 @@ def health():
 
 @app.post("/transcribe")
 def transcribe():
+    if TOKEN and request.headers.get("X-Whisper-Token") != TOKEN:
+        return jsonify(error="unauthorized"), 401
+
     upload = request.files.get("audio")
     if upload is None or not upload.filename:
         return jsonify(error="missing audio file"), 400

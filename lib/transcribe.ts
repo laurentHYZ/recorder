@@ -29,6 +29,7 @@ export async function transcribeNote(id: string): Promise<Transcript | null> {
 
     const res = await fetch(`${base}/transcribe`, {
       method: 'POST',
+      headers: process.env.TRANSCRIBE_TOKEN ? { 'X-Whisper-Token': process.env.TRANSCRIBE_TOKEN } : undefined,
       body: form,
       signal: AbortSignal.timeout(Number(process.env.TRANSCRIBE_TIMEOUT_MS ?? 180_000)),
     });
