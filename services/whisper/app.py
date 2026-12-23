@@ -59,6 +59,8 @@ def transcribe():
         return jsonify(error="missing audio file"), 400
 
     language = (request.form.get("language") or "").strip() or None
+    # Optional bias text: helps with domain vocabulary (prices, "euros", "devis").
+    prompt = (request.form.get("prompt") or "").strip() or None
 
     with tempfile.NamedTemporaryFile(suffix=".bin") as tmp:
         upload.save(tmp.name)
@@ -76,6 +78,7 @@ def transcribe():
         vad_filter=True,
         beam_size=BEAM_SIZE,
         condition_on_previous_text=False,
+        initial_prompt=prompt,
     )
     text = " ".join(segment.text.strip() for segment in segments).strip()
 
